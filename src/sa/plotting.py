@@ -98,7 +98,7 @@ def plot_temperature_and_acceptance(result, ax: Axes | None = None) -> Axes:
     return ax
 
 
-def plot_ml_objective(task, ax: Axes | None = None, grid_n: int = 60, title: str = "ElasticNet validation RMSE") -> Axes:
+def plot_ml_objective(task, ax: Axes | None = None, grid_n: int = 60, title: str = "Adam validation RMSE") -> Axes:
     if ax is None:
         _, ax = plt.subplots(figsize=(6, 5))
     x = np.linspace(task.bounds[0][0], task.bounds[0][1], grid_n)
@@ -108,7 +108,7 @@ def plot_ml_objective(task, ax: Axes | None = None, grid_n: int = 60, title: str
     cnt = ax.contourf(X, Y, Z, levels=30, cmap="magma", alpha=0.75)
     ax.contour(X, Y, Z, levels=30, colors="white", linewidths=0.25, alpha=0.6)
     ax.figure.colorbar(cnt, ax=ax, label="RMSE")
-    ax.set_xlabel("$\\log_{10}(\\alpha)$")
-    ax.set_ylabel("l1_ratio")
+    ax.set_xlabel("$\\log_{10}(lr)$")
+    ax.set_ylabel("beta1")
     ax.set_title(title)
     return ax

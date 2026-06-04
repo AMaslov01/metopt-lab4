@@ -1,4 +1,10 @@
-"""Machine-learning objective used in lab-4 black-box optimization."""
+"""Machine-learning objectives used in lab-4 black-box optimization.
+
+The ML extension tunes Adam hyperparameters with derivative-free outer
+optimizers.  For every candidate hyperparameter vector, Adam trains ordinary
+linear-regression weights from scratch, and the objective returns validation
+RMSE.
+"""
 
 from __future__ import annotations
 
@@ -11,46 +17,60 @@ Vec = npt.NDArray[np.floating]
 
 
 @dataclass
-class ElasticNetTask:
-    """Train/validation split for ElasticNet hyperparameter optimization."""
+class AdamHyperparameterTask:
+    """Train/validation split for Adam hyperparameter optimization.
+
+    The black-box search vector is ``[log10(lr), beta1]``.  For every vector,
+    Adam trains ordinary linear-regression weights from scratch, and the
+    objective returns validation RMSE.
+    """
 
     X_train: npt.NDArray[np.floating]
     X_val: npt.NDArray[np.floating]
     y_train: Vec
     y_val: Vec
     bounds: list[tuple[float, float]]
+    max_epochs: int = 180
+    batch_size: int = 32
+    beta2: float = 0.999
+    eps: float = 1e-8
+    random_state: int = 42
 
     def objective(self, z: Vec | list[float]) -> float:
-        """Return validation RMSE for encoded hyperparameters.
+        """Return validation RMSE after training weights with Adam."""
 
-        The search vector is ``[log10(alpha), l1_ratio]``.
-        """
-
-        from sklearn.linear_model import ElasticNet
-        from sklearn.metrics import mean_squared_error
-
-        z = np.asarray(z, dtype=float)
-        alpha = 10.0 ** float(z[0])
-        l1_ratio = float(np.clip(z[1], 0.0, 1.0))
-        model = ElasticNet(
-            alpha=alpha,
-            l1_ratio=l1_ratio,
-            fit_intercept=True,
-            max_iter=20000,
-            tol=1e-5,
-            random_state=0,
+        params = self.decode(z)
+        return _adam_linear_regression_rmse(
+            self.X_train,
+            self.X_val,
+            self.y_train,
+            self.y_val,
+            lr=params["lr"],
+            beta1=params["beta1"],
+            beta2=params["beta2"],
+            eps=params["eps"],
+            batch_size=self.batch_size,
+            max_epochs=self.max_epochs,
+            random_state=self.random_state,
         )
-        model.fit(self.X_train, self.y_train)
-        pred = model.predict(self.X_val)
-        return float(np.sqrt(mean_squared_error(self.y_val, pred)))
 
     def decode(self, z: Vec | list[float]) -> dict[str, float]:
         z = np.asarray(z, dtype=float)
-        return {"alpha": float(10.0 ** z[0]), "l1_ratio": float(np.clip(z[1], 0.0, 1.0))}
+        return {
+            "lr": float(10.0 ** np.clip(z[0], self.bounds[0][0], self.bounds[0][1])),
+            "beta1": float(np.clip(z[1], self.bounds[1][0], self.bounds[1][1])),
+            "beta2": float(self.beta2),
+            "eps": float(self.eps),
+        }
 
 
-def make_elasticnet_task(random_state: int = 42, val_size: float = 0.25) -> ElasticNetTask:
-    """Create a standardized Diabetes regression hyperparameter task."""
+def make_adam_hyperparameter_task(
+    random_state: int = 42,
+    val_size: float = 0.25,
+    max_epochs: int = 180,
+    batch_size: int = 32,
+) -> AdamHyperparameterTask:
+    """Create a standardized Diabetes task for tuning Adam hyperparameters."""
 
     from sklearn.datasets import load_diabetes
     from sklearn.model_selection import train_test_split
@@ -66,23 +86,28 @@ def make_elasticnet_task(random_state: int = 42, val_size: float = 0.25) -> Elas
     scaler = StandardScaler()
     X_train = scaler.fit_transform(X_train)
     X_val = scaler.transform(X_val)
-    return ElasticNetTask(
+    X_train = np.column_stack([np.ones(X_train.shape[0]), X_train])
+    X_val = np.column_stack([np.ones(X_val.shape[0]), X_val])
+    return AdamHyperparameterTask(
         X_train=X_train.astype(float),
         X_val=X_val.astype(float),
         y_train=y_train.astype(float),
         y_val=y_val.astype(float),
-        bounds=[(-5.0, 1.0), (0.0, 1.0)],
+        bounds=[(-4.0, 1.0), (0.0, 0.99)],
+        max_epochs=max_epochs,
+        batch_size=batch_size,
+        random_state=random_state,
     )
 
 
-def grid_search_elasticnet(task: ElasticNetTask, n_alpha: int = 25, n_ratio: int = 21) -> dict[str, float]:
-    """Simple deterministic grid-search baseline for the ML extension."""
+def grid_search_adam(task: AdamHyperparameterTask, n_lr: int = 13, n_beta1: int = 9) -> dict[str, float]:
+    """Deterministic grid-search baseline for Adam hyperparameters."""
 
     best_z = None
     best_value = float("inf")
-    for log_alpha in np.linspace(task.bounds[0][0], task.bounds[0][1], n_alpha):
-        for l1_ratio in np.linspace(task.bounds[1][0], task.bounds[1][1], n_ratio):
-            z = np.array([log_alpha, l1_ratio])
+    for log_lr in np.linspace(task.bounds[0][0], task.bounds[0][1], n_lr):
+        for beta1 in np.linspace(task.bounds[1][0], task.bounds[1][1], n_beta1):
+            z = np.array([log_lr, beta1], dtype=float)
             value = task.objective(z)
             if value < best_value:
                 best_value = value
@@ -91,9 +116,12 @@ def grid_search_elasticnet(task: ElasticNetTask, n_alpha: int = 25, n_ratio: int
     return {
         "method": "Grid Search",
         "val_RMSE": best_value,
-        "alpha": decoded["alpha"],
-        "l1_ratio": decoded["l1_ratio"],
-        "n_f": int(n_alpha * n_ratio),
+        "lr": decoded["lr"],
+        "beta1": decoded["beta1"],
+        "beta2": decoded["beta2"],
+        "max_epochs": int(task.max_epochs),
+        "batch_size": int(task.batch_size),
+        "n_f": int(n_lr * n_beta1),
     }
 
 
@@ -106,7 +134,6 @@ def adam_linear_regression_baseline(random_state: int = 42, max_epochs: int = 30
     """
 
     from sklearn.datasets import load_diabetes
-    from sklearn.metrics import mean_squared_error
     from sklearn.model_selection import train_test_split
     from sklearn.preprocessing import StandardScaler
 
@@ -123,13 +150,54 @@ def adam_linear_regression_baseline(random_state: int = 42, max_epochs: int = 30
     X_train = np.column_stack([np.ones(X_train.shape[0]), X_train])
     X_val = np.column_stack([np.ones(X_val.shape[0]), X_val])
 
+    lr = 5e-2
+    beta1, beta2, eps = 0.9, 0.999, 1e-8
+    batch_size = 32
+    rmse = _adam_linear_regression_rmse(
+        X_train,
+        X_val,
+        y_train,
+        y_val,
+        lr=lr,
+        beta1=beta1,
+        beta2=beta2,
+        eps=eps,
+        batch_size=batch_size,
+        max_epochs=max_epochs,
+        random_state=random_state,
+    )
+
+    steps_per_epoch = int(np.ceil(X_train.shape[0] / batch_size))
+    return {
+        "method": "Fixed Adam",
+        "val_RMSE": rmse,
+        "lr": lr,
+        "beta1": beta1,
+        "beta2": beta2,
+        "max_epochs": int(max_epochs),
+        "batch_size": int(batch_size),
+        "n_f": int(steps_per_epoch * max_epochs),
+    }
+
+
+def _adam_linear_regression_rmse(
+    X_train: npt.NDArray[np.floating],
+    X_val: npt.NDArray[np.floating],
+    y_train: Vec,
+    y_val: Vec,
+    *,
+    lr: float,
+    beta1: float,
+    beta2: float,
+    eps: float,
+    batch_size: int,
+    max_epochs: int,
+    random_state: int,
+) -> float:
     rng = np.random.default_rng(random_state)
     w = np.zeros(X_train.shape[1])
     m = np.zeros_like(w)
     v = np.zeros_like(w)
-    lr = 5e-2
-    beta1, beta2, eps = 0.9, 0.999, 1e-8
-    batch_size = 32
     step = 0
     for _ in range(max_epochs):
         order = rng.permutation(X_train.shape[0])
@@ -143,12 +211,10 @@ def adam_linear_regression_baseline(random_state: int = 42, max_epochs: int = 30
             m_hat = m / (1.0 - beta1 ** step)
             v_hat = v / (1.0 - beta2 ** step)
             w = w - lr * m_hat / (np.sqrt(v_hat) + eps)
+            if not np.all(np.isfinite(w)):
+                return float("inf")
 
     pred = X_val @ w
-    return {
-        "method": "Adam weights",
-        "val_RMSE": float(np.sqrt(mean_squared_error(y_val, pred))),
-        "alpha": np.nan,
-        "l1_ratio": np.nan,
-        "n_f": int(step),
-    }
+    if not np.all(np.isfinite(pred)):
+        return float("inf")
+    return float(np.sqrt(np.mean((pred - y_val) ** 2)))
